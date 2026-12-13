@@ -46,6 +46,7 @@
 // an attempt to put global variables next to the code for easier memory control;
 // be aware of the compiler error "unaligned opcodes detected in executable segment"
 __attribute__((section(".text"))) static int RTCOM_STATE_TIMER = 0;
+__attribute__((section(".text"))) static int RTCOM_RETRIES = 0;
 __attribute__((section(".text"))) static Ipc_proto *ipc_proto = (Ipc_proto *)RTCOM_DATA_OUTPUT;
 __attribute__((section(".text"))) static bool fastMode = false;
 
@@ -245,11 +246,18 @@ void writeTimer2(u8 *writeVal) {
 	rtcTransferReversed(writeCmd, 4, 0, 0);
 }
 
-void Init_RTCom() {
+// New 3DS fix: the original version looped here forever (inside a critical
+// section, from the VBlank handler) until the upload succeeded, which froze the
+// game at boot whenever the Arm11 side wasn't ready yet. Now it makes a bounded
+// number of attempts and reports failure; Update_RTCom retries a bit later.
+bool Init_RTCom() {
     int savedIrq = enterCriticalSection();
-    while (true) {
+    bool ok = false;
+    for (int attempt = 0; attempt < 1 && !ok; attempt++) {
         u16 old_crtc = rtcom_beginComm();
-        int trycount = 10;
+        // Keep each attempt short so a not-ready Arm11 can't stall the game
+        // for long; Update_RTCom will call us again shortly.
+        int trycount = 3;
 
         do {
             rtcom_requestAsync(1); // request communication from rtcom
@@ -268,13 +276,10 @@ void Init_RTCom() {
         }
 
         rtcom_endComm(old_crtc);
-
-        if (trycount > 0)
-            break; // success
-
-        // there is no point returning without success
+        ok = trycount > 0;
     }
     leaveCriticalSection(savedIrq);
+    return ok;
 }
 
 void Execute_Code_Async_via_RTCom(int param) {
@@ -345,8 +350,16 @@ __attribute__((target("arm"))) void Update_RTCom() {
 
     switch (RTCOM_STATE_TIMER) {
     case UploadCode:
-        Init_RTCom();
-        RTCOM_STATE_TIMER += 1;
+        if (Init_RTCom()) {
+            RTCOM_STATE_TIMER += 1;
+        } else if (RTCOM_RETRIES < 20) {
+            // Arm11 not ready: try again in ~1 second instead of hanging
+            RTCOM_RETRIES += 1;
+            RTCOM_STATE_TIMER = UploadCode - 60;
+        } else {
+            // Give up: leave the game running without the IR patch
+            RTCOM_STATE_TIMER = Finish;
+        }
         break;
     case IrReady:
 		// Overwrite the IRQ handler jumptable entry for IPCSYNC

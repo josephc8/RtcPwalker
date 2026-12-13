@@ -2,12 +2,24 @@
 
 static I2cBus *const g_i2cBus = (I2cBus*)I2C3_REGS_BASE;
 
+// New 3DS fix: never spin forever waiting for the I2C controller.
+// If the bus never goes idle, a hang here freezes TwlBg (black screen).
+#define I2C_BUSY_TIMEOUT 400000u
+
+static bool waitIdle(I2cBus *const i2cBus)
+{
+	u32 t = I2C_BUSY_TIMEOUT;
+	while ((i2cBus->cnt & I2C_EN) && --t);
+	return t != 0;
+}
+
 static bool checkAck(I2cBus *const i2cBus)
 {
 	// If we received a NACK stop the transfer.
 	if((i2cBus->cnt & I2C_ACK) == 0)
 	{
-		i2cBus->cnt = I2C_EN | I2C_IRQ_EN | I2C_ERROR | I2C_STOP;
+		i2cBus->cnt = I2C_EN | I2C_ERROR | I2C_STOP;
+		waitIdle(i2cBus);
 		return false;
 	}
 
@@ -17,14 +29,16 @@ static bool checkAck(I2cBus *const i2cBus)
 static void sendByte(I2cBus *const i2cBus, const u8 data, const u8 params)
 {
 	i2cBus->data = data;
-	i2cBus->cnt = I2C_EN | I2C_IRQ_EN | I2C_DIR_S | params;
-	while (i2cBus->cnt & I2C_EN);
+	// Polling mode (no I2C IRQ): an IRQ left pending here would be serviced
+	// by TwlBg after we return, which it does not expect.
+	i2cBus->cnt = I2C_EN | I2C_DIR_S | params;
+	waitIdle(i2cBus);
 }
 
 static u8 recvByte(I2cBus *const i2cBus, u8 params)
 {
-	i2cBus->cnt = I2C_EN | I2C_IRQ_EN | I2C_DIR_R | params;
-	while (i2cBus->cnt & I2C_EN);
+	i2cBus->cnt = I2C_EN | I2C_DIR_R | params;
+	waitIdle(i2cBus);
 	return i2cBus->data;
 }
 
@@ -34,9 +48,10 @@ void I2C_init(void)
 	if(inited) return;
 	inited = true;
 
-	while(g_i2cBus->cnt & I2C_EN);
+	waitIdle(g_i2cBus);
 	g_i2cBus->cntex = I2C_CLK_STRETCH_EN;
-	g_i2cBus->scl = I2C_DELAYS(1u, 0u);
+	// Same (slower) bus clock as pwalkerHax, which works on New 3DS.
+	g_i2cBus->scl = I2C_DELAYS(5u, 0u);
 }
 
 static bool startTransfer(const u32 devAddr, const u32 regAddr, const bool read)
@@ -48,7 +63,7 @@ static bool startTransfer(const u32 devAddr, const u32 regAddr, const bool read)
 		// This is a special case where we can't predict when or if
 		// the IRQ has fired. If it fires after checking but
 		// before a wfi this would hang.
-		while(g_i2cBus->cnt & I2C_EN);
+		if(!waitIdle(g_i2cBus)) continue;
 
 		// Select device for write and start.
 		sendByte(g_i2cBus, devAddr, I2C_START);

@@ -51,6 +51,6 @@ bool rtcom_executeUCode(u8 param);
 
 // ----------------------------------------------------------------------------------
 
-void Init_RTCom();
+bool Init_RTCom();
 void Update_RTCom();
 
