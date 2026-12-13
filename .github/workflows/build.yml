@@ -13,6 +13,8 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm
+    permissions:
+      contents: write
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4     
@@ -29,6 +31,19 @@ jobs:
         with:
           name: cheatcodes
           path: action_replay_codes/
+      - name: Publish test build to a branch
+        if: startsWith(github.ref, 'refs/heads/n3ds-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/out && cp action_replay_codes/usrcheat.dat /tmp/out/
+          cd /tmp/out
+          git init -q -b main
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add usrcheat.dat
+          git commit -qm "Test build from ${{ github.ref_name }} (${{ github.sha }})"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" main:build-${{ github.ref_name }}
 
   release:
     name: Create GitHub Release
