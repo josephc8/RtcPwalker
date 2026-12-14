@@ -48,6 +48,10 @@
 __attribute__((section(".text"))) static int RTCOM_STATE_TIMER = 0;
 __attribute__((section(".text"))) static int RTCOM_RETRIES = 0;
 __attribute__((section(".text"))) static bool RTCOM_OK = false;
+// The IPC-sync IRQ handler that was installed before ours. On TWiLight this
+// belongs to nds-bootstrap, which uses it to read the game from the SD card.
+typedef void (*IrqHandler)(void);
+__attribute__((section(".text"))) static IrqHandler PREV_IPCSYNC_HANDLER = 0;
 // Diagnostics: did the Arm11 side ever answer the handshake?
 __attribute__((section(".text"))) static bool RTCOM_HS_SEEN = false;
 // Beep codes (played once, after startup finishes):
@@ -350,9 +354,21 @@ void Execute_Code_Async_via_RTCom(int param) {
     leaveCriticalSection(savedIrq);
 }
 
+__attribute__((target("arm"))) static void Ir_service_own();
+
+// Shared IPC-sync handler: TWiLight's loader (nds-bootstrap) also uses this IRQ
+// to load game data from the SD card. The original patch replaced its handler
+// outright, so the first time the game loaded new data after startup (title
+// screen, Pokewalker menu) it waited forever: white or black screen.
+// Now we serve our own requests and always pass the IRQ on to the old handler.
 __attribute__((target("arm"))) void Ir_service() {
-	if (ipc_proto->flags != 0xF)
-		return;
+	if (ipc_proto->flags == 0xF)
+		Ir_service_own();
+	if (PREV_IPCSYNC_HANDLER)
+		PREV_IPCSYNC_HANDLER();
+}
+
+__attribute__((target("arm"))) static void Ir_service_own() {
 
 	// If the Arm11 side never came up, answer "no data" right away so the game
 	// reports a failed connection instead of waiting forever (frozen screen).
@@ -434,6 +450,11 @@ __attribute__((target("arm"))) void Update_RTCom() {
     case IrReady:
 		// Overwrite the IRQ handler jumptable entry for IPCSYNC
 		fastMode = true;
+		{
+			IrqHandler cur = (IrqHandler)((u32 **) IRQ_JUMPTABLE_ADDR)[16];
+			if (cur != (IrqHandler)Ir_service)
+				PREV_IPCSYNC_HANDLER = cur;
+		}
 		((u32 **) IRQ_JUMPTABLE_ADDR)[16] = (u32 *) Ir_service;
 		// Ir_service();
 		RTCOM_STATE_TIMER += 1;
