@@ -55,7 +55,7 @@ __attribute__((section(".text"))) static IrqHandler PREV_IPCSYNC_HANDLER = 0;
 // Diagnostics: did the Arm11 side ever answer the handshake?
 __attribute__((section(".text"))) static bool RTCOM_HS_SEEN = false;
 // Beep codes (played once, after startup finishes):
-//   1 = success (two short high beeps)
+//   1 = success (short rising chime)
 //   2 = Arm11 never answered (one long low tone)
 //   3 = Arm11 answered but code upload failed (high beep, then low beep)
 __attribute__((section(".text"))) static int BEEP_PATTERN = 0;
@@ -79,10 +79,12 @@ static void Beep_update() {
         return;
     int f = BEEP_FRAME++;
     switch (BEEP_PATTERN) {
-    case 1: // two short high beeps
-        if (f == 0 || f == 20) beepOn(BEEP_HIGH);
-        else if (f == 10 || f == 30) beepOff();
-        else if (f > 30) BEEP_PATTERN = 0;
+    case 1: // success: a little rising "ta-da" chime (C5 E5 G5 C6), for Gabriel
+        if (f == 0) beepOn(0xF05D);
+        else if (f == 7) beepOn(0xF397);
+        else if (f == 14) beepOn(0xF590);
+        else if (f == 21) beepOn(0xF82E);
+        else if (f >= 45) { beepOff(); BEEP_PATTERN = 0; }
         break;
     case 2: // one long low tone
         if (f == 0) beepOn(BEEP_LOW);
