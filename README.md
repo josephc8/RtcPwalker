@@ -1,3 +1,14 @@
+## New 3DS fixes (this fork)
+
+This fork makes RtcPwalker work on a **New 3DS XL** with TWiLight Menu++ (tested Dec 2026, Pokémon SoulSilver USA). Changes from upstream v1.4:
+
+- **No more freeze after the intro / at the Pokéwalker menu:** the patch used to replace the IPC-sync IRQ handler that nds-bootstrap (TWiLight) uses to load game data from the SD card. It now chains to the previous handler.
+- **No more random white screen at boot:** the Arm11 side is reset before every handshake attempt, so a failed code upload can no longer leave it stuck; startup retries a limited number of times instead of looping forever.
+- **No more infinite waits** in the I2C/IR code (bounded polling, slower I2C clock matching pwalkerHax, longer settle delays for the faster New 3DS CPU).
+- **Startup sounds:** a short rising chime means the patch started correctly; one long low tone means the 3DS side never answered; a high then a low beep means the code upload failed.
+
+Download `usrcheat.dat` from this fork's Releases and put it in `sd:/_nds/TWiLightMenu/extras/`, then follow the usage steps below.
+
 # HGSS/Pokewalker communication using 3DS built-in infrared transceiver
 
 > **This project is still EXPERIMENTAL, please consider that it might not work consistently and on all consoles.**
