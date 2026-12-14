@@ -47,6 +47,7 @@
 // be aware of the compiler error "unaligned opcodes detected in executable segment"
 __attribute__((section(".text"))) static int RTCOM_STATE_TIMER = 0;
 __attribute__((section(".text"))) static int RTCOM_RETRIES = 0;
+__attribute__((section(".text"))) static bool RTCOM_OK = false;
 __attribute__((section(".text"))) static Ipc_proto *ipc_proto = (Ipc_proto *)RTCOM_DATA_OUTPUT;
 __attribute__((section(".text"))) static bool fastMode = false;
 
@@ -300,6 +301,14 @@ __attribute__((target("arm"))) void Ir_service() {
 	if (ipc_proto->flags != 0xF)
 		return;
 
+	// If the Arm11 side never came up, answer "no data" right away so the game
+	// reports a failed connection instead of waiting forever (frozen screen).
+	if (!RTCOM_OK) {
+		ipc_proto->size = 0;
+		ipc_proto->flags = 0xF0;
+		return;
+	}
+
 	int savedIrq = enterCriticalSection();
 	u8 tc = 0;
 	u16 old_crtc = rtcom_beginComm();
@@ -351,14 +360,16 @@ __attribute__((target("arm"))) void Update_RTCom() {
     switch (RTCOM_STATE_TIMER) {
     case UploadCode:
         if (Init_RTCom()) {
+            RTCOM_OK = true;
             RTCOM_STATE_TIMER += 1;
         } else if (RTCOM_RETRIES < 20) {
             // Arm11 not ready: try again in ~1 second instead of hanging
             RTCOM_RETRIES += 1;
             RTCOM_STATE_TIMER = UploadCode - 60;
         } else {
-            // Give up: leave the game running without the IR patch
-            RTCOM_STATE_TIMER = Finish;
+            // Give up: still install the IR handler, which will report
+            // "no data" (see Ir_service) so the game doesn't hang
+            RTCOM_STATE_TIMER = IrReady;
         }
         break;
     case IrReady:
