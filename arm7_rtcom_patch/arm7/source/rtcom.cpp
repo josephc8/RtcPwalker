@@ -48,6 +48,49 @@
 __attribute__((section(".text"))) static int RTCOM_STATE_TIMER = 0;
 __attribute__((section(".text"))) static int RTCOM_RETRIES = 0;
 __attribute__((section(".text"))) static bool RTCOM_OK = false;
+// Diagnostics: did the Arm11 side ever answer the handshake?
+__attribute__((section(".text"))) static bool RTCOM_HS_SEEN = false;
+// Beep codes (played once, after startup finishes):
+//   1 = success (two short high beeps)
+//   2 = Arm11 never answered (one long low tone)
+//   3 = Arm11 answered but code upload failed (high beep, then low beep)
+__attribute__((section(".text"))) static int BEEP_PATTERN = 0;
+__attribute__((section(".text"))) static int BEEP_FRAME = 0;
+
+#define SND13_CNT (*(vu32 *)0x040004D0)
+#define SND13_TMR (*(vu16 *)0x040004D8)
+#define BEEP_HIGH 0xF7D1 // ~1000 Hz
+#define BEEP_LOW  0xE4BA // ~300 Hz
+
+static void beepOn(u16 tmr) {
+    SND13_CNT = 0;
+    SND13_TMR = tmr;
+    // volume 127, centred, 50% duty, PSG format, start
+    SND13_CNT = 127u | (64u << 16) | (3u << 24) | (3u << 29) | (1u << 31);
+}
+static void beepOff() { SND13_CNT = 0; }
+
+static void Beep_update() {
+    if (!BEEP_PATTERN)
+        return;
+    int f = BEEP_FRAME++;
+    switch (BEEP_PATTERN) {
+    case 1: // two short high beeps
+        if (f == 0 || f == 20) beepOn(BEEP_HIGH);
+        else if (f == 10 || f == 30) beepOff();
+        else if (f > 30) BEEP_PATTERN = 0;
+        break;
+    case 2: // one long low tone
+        if (f == 0) beepOn(BEEP_LOW);
+        else if (f >= 60) { beepOff(); BEEP_PATTERN = 0; }
+        break;
+    case 3: // high, then low
+        if (f == 0) beepOn(BEEP_HIGH);
+        else if (f == 15) beepOn(BEEP_LOW);
+        else if (f >= 45) { beepOff(); BEEP_PATTERN = 0; }
+        break;
+    }
+}
 __attribute__((section(".text"))) static Ipc_proto *ipc_proto = (Ipc_proto *)RTCOM_DATA_OUTPUT;
 __attribute__((section(".text"))) static bool fastMode = false;
 
@@ -67,7 +110,8 @@ static void rtcTransferReversed(u8 *cmd, u32 cmdLen, u8 *result, u32 resultLen) 
     // So use large delays to upload code into Arm11 (just once, at startup),
     // and then small delays (or none at all) to simply read the CPad stuff, etc each frame.
     int initDelay = 2;
-    int bitTransferDelay = fastMode ? 1 : 14;
+    // Slower than the original 14 during startup, for a more reliable code upload
+    int bitTransferDelay = fastMode ? 1 : 28;
 
     // Raise CS
     RTC_CR8 = CS_0 | SCK_1 | SIO_1;
@@ -256,6 +300,14 @@ bool Init_RTCom() {
     bool ok = false;
     for (int attempt = 0; attempt < 1 && !ok; attempt++) {
         u16 old_crtc = rtcom_beginComm();
+
+        // Reset the Arm11 side first. If an earlier attempt failed partway
+        // through the code upload, Arm11 is left waiting for the rest of it and
+        // ignores new handshakes forever (the original code never reset it,
+        // which is why one failed boot meant the game froze for good).
+        rtcom_requestAsync(RTCOM_REQ_SYNC_KIL);
+        rtcom_waitReady();
+
         // Keep each attempt short so a not-ready Arm11 can't stall the game
         // for long; Update_RTCom will call us again shortly.
         int trycount = 3;
@@ -268,6 +320,7 @@ bool Init_RTCom() {
         } while (--trycount);
 
         if (trycount) {
+            RTCOM_HS_SEEN = true;
             trycount = 10;
             do {
                 if (rtcom_uploadUCode(arm7_rtcom_patch_uc11, arm7_rtcom_patch_uc11_size)) {
@@ -357,18 +410,24 @@ __attribute__((target("arm"))) void Update_RTCom() {
 		Finish = IrReady + 1
     };
 
+    Beep_update();
+
     switch (RTCOM_STATE_TIMER) {
     case UploadCode:
         if (Init_RTCom()) {
             RTCOM_OK = true;
+            BEEP_PATTERN = 1;
+            BEEP_FRAME = 0;
             RTCOM_STATE_TIMER += 1;
-        } else if (RTCOM_RETRIES < 20) {
+        } else if (RTCOM_RETRIES < 8) {
             // Arm11 not ready: try again in ~1 second instead of hanging
             RTCOM_RETRIES += 1;
             RTCOM_STATE_TIMER = UploadCode - 60;
         } else {
             // Give up: still install the IR handler, which will report
             // "no data" (see Ir_service) so the game doesn't hang
+            BEEP_PATTERN = RTCOM_HS_SEEN ? 3 : 2;
+            BEEP_FRAME = 0;
             RTCOM_STATE_TIMER = IrReady;
         }
         break;
